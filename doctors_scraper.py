@@ -232,11 +232,14 @@ def _extract_profile_data(page, profile_url: str) -> Dict[str, Any]:
       - telefonos: lista de teléfonos del modal 'Llamar'
       - descripcion: bloque itemprop="description"
       - tags_experta_en: chips verdes 'Experta en'
+      - consultorios_detalle: array de strings con nombre + dirección
+        p.ej: ["Torre Médica El Tesoro - Direccion: Medellín, Cra. 25a #45, Medellín"]
     """
     data: Dict[str, Any] = {
         "telefonos": [],
         "descripcion": "",
         "tags_experta_en": [],
+        "consultorios_detalle": [],
     }
 
     try:
@@ -245,7 +248,7 @@ def _extract_profile_data(page, profile_url: str) -> Dict[str, Any]:
         print(f"      ⚠️ No se pudo cargar el perfil {profile_url}: {exc}")
         return data
 
-    # --- Descripción y tags (con BeautifulSoup sobre el HTML actual) ---
+    # --- Descripción, tags y consultorios detallados (con BeautifulSoup) ---
     try:
         html = page.content()
         soup = BeautifulSoup(html, "html.parser")
@@ -270,8 +273,33 @@ def _extract_profile_data(page, profile_url: str) -> Dict[str, Any]:
                 if tag_text and tag_text not in tags:
                     tags.append(tag_text)
         data["tags_experta_en"] = tags
+
+        # Consultorios detallados
+        consultorios_detalle: List[str] = []
+        # Cada consultorio viene dentro de <ul class="office-wrapper"><li class="office">...</li></ul>
+        for li in soup.select("ul.office-wrapper li.office"):
+            # Nombre del consultorio (ej: "Torre Médica El Tesoro")
+            name_el = li.select_one("h3.profile-title-2")
+            name_txt = name_el.get_text(" ", strip=True) if name_el else ""
+
+            # Dirección (ej: "Medellín, Cra. 25a #45, Medellín")
+            addr_el = li.select_one(
+                "div.office-address-profile div.is-ellipsis"
+            ) or li.select_one("div.office-address-profile")
+            addr_txt = addr_el.get_text(" ", strip=True) if addr_el else ""
+
+            if name_txt or addr_txt:
+                # Mismo formato que comentaste en el ejemplo
+                combined = " - ".join(
+                    [t for t in [name_txt, f"Direccion: {addr_txt}" if addr_txt else ""] if t]
+                )
+                if combined and combined not in consultorios_detalle:
+                    consultorios_detalle.append(combined)
+
+        data["consultorios_detalle"] = consultorios_detalle
+
     except Exception as exc:  # noqa: BLE001
-        print(f"      ⚠️ Error leyendo descripción/tags en {profile_url}: {exc}")
+        print(f"      ⚠️ Error leyendo descripción/tags/consultorios en {profile_url}: {exc}")
 
     # --- Teléfonos (usando Playwright para el modal 'Llamar') ---
     phones: List[str] = []
@@ -299,7 +327,6 @@ def _extract_profile_data(page, profile_url: str) -> Dict[str, Any]:
 
     data["telefonos"] = phones
     return data
-
 
 def scrape_doctors_from_specialty_urls(
     specialty_urls: List[str],
@@ -357,6 +384,7 @@ def scrape_doctors_from_specialty_urls(
                 doc["telefonos"] = profile_data.get("telefonos", [])
                 doc["descripcion"] = profile_data.get("descripcion", "")
                 doc["tags_experta_en"] = profile_data.get("tags_experta_en", [])
+                doc["consultorios_detalle"] = profile_data.get("consultorios_detalle", [])
 
                 all_doctors.append(doc)
                 doctors_count_for_url += 1
@@ -406,6 +434,7 @@ def scrape_doctors_from_specialty_urls(
                     doc["telefonos"] = profile_data.get("telefonos", [])
                     doc["descripcion"] = profile_data.get("descripcion", "")
                     doc["tags_experta_en"] = profile_data.get("tags_experta_en", [])
+                    doc["consultorios_detalle"] = profile_data.get("consultorios_detalle", [])
 
                     all_doctors.append(doc)
                     doctors_count_for_url += 1
@@ -451,6 +480,7 @@ def save_doctors_to_csv(
         "telefonos",
         "descripcion",
         "tags_experta_en",
+        "consultorios_detalle",
     ]
 
     with path.open("w", newline="", encoding="utf-8") as f:
@@ -487,5 +517,14 @@ def save_doctors_to_csv(
                 row_out["tags_experta_en"] = " | ".join(tags)
             else:
                 row_out["tags_experta_en"] = str(tags)
+
+            writer.writerow(row_out)
+
+            # consultorios_detalle
+            c_detalle = row_out.get("consultorios_detalle") or []
+            if isinstance(c_detalle, list):
+                row_out["consultorios_detalle"] = " | ".join(c_detalle)
+            else:
+                row_out["consultorios_detalle"] = str(c_detalle)
 
             writer.writerow(row_out)

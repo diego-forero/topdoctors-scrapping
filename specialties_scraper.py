@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import List, Tuple, Optional, Set
+from typing import List, Tuple, Set, Dict, Any
 from urllib.parse import urljoin
 from pathlib import Path
 import time
@@ -30,14 +30,16 @@ def _get_rendered_html(url: str, timeout_ms: int = 45000) -> str:
 
 def extract_city_specialty_links(
     base_url: str,
-    limit: Optional[int] = None,
 ) -> Tuple[List[str], int, float]:
     """
     Descarga la página de especialidades (renderizada con JS) y devuelve:
 
-    - una lista de URLs completas ciudad+especialidad (respetando el límite si se indica),
+    - una lista de URLs completas ciudad+especialidad,
     - el número total de URLs encontradas,
     - el tiempo total de ejecución en segundos.
+
+    OJO: aquí NO se maneja ningún estado ni límite de procesamiento;
+    eso se controla desde run_scraper.py usando el JSON de estado.
     """
     start = time.perf_counter()
 
@@ -69,21 +71,69 @@ def extract_city_specialty_links(
         all_urls.append(full_url)
 
     total_found = len(all_urls)
-
-    if limit is not None and limit > 0:
-        sliced_urls = all_urls[:limit]
-    else:
-        sliced_urls = all_urls
-
     elapsed = time.perf_counter() - start
-    return sliced_urls, total_found, elapsed
+    return all_urls, total_found, elapsed
 
 
-def save_urls_to_json(urls: List[str], output_path: Path = OUTPUT_JSON_PATH) -> None:
+def load_specialty_entries(
+    output_path: Path = OUTPUT_JSON_PATH,
+) -> List[Dict[str, Any]]:
     """
-    Guarda la lista de URLs en un archivo JSON (array simple de strings).
+    Carga el archivo specialties_urls.json y lo normaliza a una lista de
+    objetos con al menos:
+      { "url": "...", "status": "pending" | "done" | ... }
+
+    Si el JSON antiguo era un array de strings, se migra automáticamente.
+    Si el archivo no existe, devuelve lista vacía.
+    """
+    if not output_path.exists():
+        return []
+
+    raw = output_path.read_text(encoding="utf-8")
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        # Si el archivo está corrupto, devolvemos lista vacía para no romper
+        return []
+
+    entries: List[Dict[str, Any]] = []
+
+    # Formato antiguo: ["url1", "url2", ...]
+    if isinstance(data, list) and data and isinstance(data[0], str):
+        for url in data:
+            entries.append({"url": url, "status": "pending"})
+        return entries
+
+    # Formato nuevo: [{ "url": "...", "status": "..." }, ...]
+    if isinstance(data, list):
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            url = item.get("url")
+            if not url:
+                continue
+            status = item.get("status") or "pending"
+            cleaned = dict(item)
+            cleaned["url"] = url
+            cleaned["status"] = status
+            entries.append(cleaned)
+
+    return entries
+
+
+def save_urls_to_json(
+    entries: List[Dict[str, Any]],
+    output_path: Path = OUTPUT_JSON_PATH,
+) -> None:
+    """
+    Guarda la lista de entradas (con estado) en specialties_urls.json,
+    por ejemplo:
+      [
+        { "url": ".../bogota/dermatologia/", "status": "pending" },
+        { "url": ".../medellin/cardiologia/", "status": "done" }
+      ]
     """
     output_path.write_text(
-        json.dumps(urls, ensure_ascii=False, indent=2),
+        json.dumps(entries, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
